@@ -2,7 +2,7 @@ Kort overzicht van de scripts die we op dit moment nodig hebben / gebruiken:
 
 
 
-De data:
+Data scripts:
 
 
 D1. Inladen van de data, dit is een door Caeli gegeven code waarbij je de MODIS data opslaat als .parquet bestand.
@@ -12,7 +12,7 @@ D2. Splitten van Train, validatie en test set. Om data leakage te voorkomen spli
 D3. Per orbit defineren we de missende waarde als masker en plakken deze random op een andere orbit.
 
 
-De modellen:
+Modellen scripts:
 
 
 M1. Baseline temporele interpolatie
