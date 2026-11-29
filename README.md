@@ -1,4 +1,4 @@
-$Kort overzicht van de scripts die we op dit moment nodig hebben / gebruiken:$
+Kort overzicht van de scripts die we op dit moment nodig hebben / gebruiken:
 
 De data:
 D1. Inladen van de data, dit is een door Caeli gegeven code waarbij je de MODIS data opslaat als .parquet bestand.
