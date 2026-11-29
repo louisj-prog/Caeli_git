@@ -1,20 +1,13 @@
-Op dit moment zijn we nog bezig met dit project. Hier een korte uitleg van de scripts:
+Kort overzicht van de scripts die we op dit moment nodig hebben / gebruiken:
 
-1. inladen data:
-   Omdat het over enorme bestanden gaat, laden we de data in met een forloop van de
-   gegeven Caeli API. De datum is te veranderen in de URL.
+De data:
+D1. Inladen van de data, dit is een door Caeli gegeven code waarbij je de MODIS data opslaat als .parquet bestand.
+D2. Splitten van Train, validatie en test set. Om data leakage te voorkomen splitten we de data voor het modelleren.
+D3. Per orbit defineren we de missende waarde als masker en plakken deze random op een andere orbit.
 
-2. Orbits met aantal:
-   In dit script bekijken we hoeveel bruikbare waarnemingen er zijn per orbit.
 
-3. Plot per orbit:
-   In dit script maken per orbit een plot. Dit geeft ons inzicht op de missende
-   AOD waarde per orbit. Hiermee kunnen we analyseren wat voor artificele missende
-   vormen kunnen maken.
-
-4. Zonnige dagen:
-   Dit is een testscript wat nog niet af is. We moeten onbewolkte momenten vinden.
-   (Dus geen dagen).
-
-5. Interpoleren:
-   In dit script interpoleren we de ERA5 data met de MODIS data m.b.v. xarray.
+De modellen:
+M1. Baseline temporele interpolatie
+M2. Baseline ruimtelijke interpolatie
+M3. XGBoost model
+M4. Light gradient boosting model
