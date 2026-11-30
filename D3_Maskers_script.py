@@ -1,4 +1,5 @@
 # In dit script maken we per orbit de missende waarde een masker, en plakken we dit masker random op een andere orbit.
+# In dit script maken we per orbit de missende waarde een masker, en plakken we dit masker random op een andere orbit.
 """Maak kunstmatige gaten in train, validatie en test: het patroon van missende waarden
 van een willekeurige andere orbit wordt op elke orbit geplakt.
 
@@ -19,7 +20,7 @@ import pandas as pd
 
 BASIS = "mcd19a2_1km_2026-07"
 SPLITS = ["train", "val", "test"]
-TIME_COL, X_COL, Y_COL = "idx_utc", "idx_col", "idx_row"
+TIME_COL, X_COL, Y_COL = "idx_utc", "idx_lon", "idx_lat"
 VALUE_COL = "optical_depth_055"
 MASK_MODE = "same_split"                      # "same_split" of "donor_file"
 DONOR_FILE = "mcd19a2_1km_2026-06.parquet"    # alleen voor "donor_file"
