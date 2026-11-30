@@ -11,6 +11,8 @@ D2. Splitten van Train, validatie en test set. Om data leakage te voorkomen spli
 
 D3. Per orbit defineren we de missende waarde als masker en plakken deze random op een andere orbit.
 
+D4. Plot per dataset van de missende waarden. 
+
 
 Modellen scripts:
 
