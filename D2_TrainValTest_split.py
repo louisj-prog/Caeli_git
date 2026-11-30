@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 
 INVOER = "mcd19a2_1km_2026-07.parquet"
-TIJD_KOLOM = "time"  
+TIJD_KOLOM = "idx_utc"  
 SEED = 42            
 
 dataset = pd.read_parquet(INVOER)
