@@ -5,7 +5,7 @@ van een willekeurige andere orbit wordt op elke orbit geplakt.
 
 Uitvoerkolommen:
     idx_utc                    tijdstip van de orbit
-    idx_col, idx_row           absolute MODIS sinusoidal grid-indices
+    idx_lon, idx_lat           coördinaten van de pixel
     optical_depth_055          ground truth (originele, bekende waarde)
     optical_depth_055_masked   modelinput: NaN waar het geleende masker de pixel verbergt
     is_artificially_missing    True waar een bekende waarde verborgen is
@@ -27,6 +27,13 @@ DONOR_FILE = "mcd19a2_1km_2026-06.parquet"    # alleen voor "donor_file"
 SEED = 42
 
 
+def pixel_key(df):
+    """Eén geheel getal per pixel. Coördinaten worden op 5 decimalen vergeleken (ca. 1 m)."""
+    x = np.rint(df[X_COL].to_numpy(np.float64) * 100_000).astype(np.int64)
+    y = np.rint(df[Y_COL].to_numpy(np.float64) * 100_000).astype(np.int64)
+    return y * 100_000_000 + x
+
+
 def load_orbits(path):
     """Lees een parquet-bestand en geef {tijdstip: rijen van die orbit}."""
     df = pd.read_parquet(path)
@@ -39,8 +46,8 @@ def load_orbits(path):
         raise KeyError(f"{path}: kolommen {missing} ontbreken. Aanwezig: {list(df.columns)}")
 
     df = df[needed].copy()
-    # Eén getal per pixel, zodat orbits snel te vergelijken zijn
-    df["pixel"] = df[Y_COL].to_numpy(np.int64) * 1_000_000 + df[X_COL].to_numpy(np.int64)
+    df["pixel"] = pixel_key(df)  # zodat orbits snel te vergelijken zijn
+    print(f"{path}: {df['pixel'].nunique():,} unieke pixels")
     return dict(tuple(df.groupby(TIME_COL, sort=True)))
 
 
