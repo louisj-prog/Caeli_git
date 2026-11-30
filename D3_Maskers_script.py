@@ -1,110 +1,93 @@
 # In dit script maken we per orbit de missende waarde een masker, en plakken we dit masker random op een andere orbit.
-"""Build a training DataFrame with artificial missing values from the .npy cubes
-written by download_modis.py.
+"""Maak kunstmatige gaten in train, validatie en test: het patroon van missende waarden
+van een willekeurige andere orbit wordt op elke orbit geplakt.
 
-Columns:
-    idx_utc                      orbit timestamp
-    idx_col, idx_row             absolute MODIS sinusoidal grid indices
-    optical_depth_055            ground truth (original, known value)
-    optical_depth_055_masked     model input: NaN where the borrowed mask hides the pixel
-    is_artificially_missing      True where the value was known but hidden by the mask
+Uitvoerkolommen:
+    idx_utc                    tijdstip van de orbit
+    idx_col, idx_row           absolute MODIS sinusoidal grid-indices
+    optical_depth_055          ground truth (originele, bekende waarde)
+    optical_depth_055_masked   modelinput: NaN waar het geleende masker de pixel verbergt
+    is_artificially_missing    True waar een bekende waarde verborgen is
+    donor_idx_utc              orbit waar het masker vandaan komt
 
-Only cells with a known original value are kept (the rest carry no ground truth),
-so `is_artificially_missing` is exactly `optical_depth_055_masked.isna()`.
-
-Mask strategies (MASK_MODE):
-    "same_month"   the mask (= missing pixels) of a random *other* orbit of the target month
-    "other_month"  the mask of a random orbit from DONOR_PERIOD
-The donor orbit is drawn independently for every target orbit; the choice is stored in
-`df.attrs["donor_frames"]` (index into the donor month's frames).
+MASK_MODE:
+    "same_split"   masker van een willekeurige andere orbit uit hetzelfde bestand
+    "donor_file"   masker van een willekeurige orbit uit DONOR_FILE (zelfde bbox!)
 """
-import json
-from pathlib import Path
-
 import numpy as np
 import pandas as pd
 
-OUT_DIR = Path("data/npy")
+BASIS = "mcd19a2_1km_2026-07"
+SPLITS = ["train", "val", "test"]
+TIME_COL, X_COL, Y_COL = "idx_utc", "idx_col", "idx_row"
 VALUE_COL = "optical_depth_055"
-TARGET_PERIOD = "2026-07"
-DONOR_PERIOD = "2026-06"        # only used for MASK_MODE = "other_month"
-MASK_MODE = "other_month"        # "same_month" or "other_month"
+MASK_MODE = "same_split"                      # "same_split" of "donor_file"
+DONOR_FILE = "mcd19a2_1km_2026-06.parquet"    # alleen voor "donor_file"
 SEED = 42
 
 
-def _load(period, out_dir):
-    d = Path(out_dir) / period
-    meta = json.loads((d / "meta.json").read_text())
-    cube = np.load(d / f"{VALUE_COL}.npy", mmap_mode="r")
-    times = np.load(d / "times.npy")
-    return cube, times, meta
+def load_orbits(path):
+    """Lees een parquet-bestand en geef {tijdstip: rijen van die orbit}."""
+    df = pd.read_parquet(path)
+    if any(name is not None for name in df.index.names):
+        df = df.reset_index()  # benoemde index wordt een gewone kolom
+
+    needed = [TIME_COL, X_COL, Y_COL, VALUE_COL]
+    missing = [c for c in needed if c not in df.columns]
+    if missing:
+        raise KeyError(f"{path}: kolommen {missing} ontbreken. Aanwezig: {list(df.columns)}")
+
+    df = df[needed].copy()
+    # Eén getal per pixel, zodat orbits snel te vergelijken zijn
+    df["pixel"] = df[Y_COL].to_numpy(np.int64) * 1_000_000 + df[X_COL].to_numpy(np.int64)
+    return dict(tuple(df.groupby(TIME_COL, sort=True)))
 
 
-def _donor_mask(donor_frame, d_meta, t_meta, hw):
-    """Missing-mask (True = missing) of a donor frame, aligned to the target grid.
-
-    The cubes of different months can have slightly different extents, so align on the
-    absolute (row0, col0) origins. Cells outside the donor's extent are left unmasked.
-    """
-    H, W = hw
-    t_r0, t_c0 = t_meta["row0"], t_meta["col0"]
-    d_r0, d_c0 = d_meta["row0"], d_meta["col0"]
-    Hd, Wd = donor_frame.shape
-    r_lo, r_hi = max(t_r0, d_r0), min(t_r0 + H, d_r0 + Hd)
-    c_lo, c_hi = max(t_c0, d_c0), min(t_c0 + W, d_c0 + Wd)
-    mask = np.zeros((H, W), dtype=bool)
-    if r_lo < r_hi and c_lo < c_hi:
-        mask[r_lo - t_r0:r_hi - t_r0, c_lo - t_c0:c_hi - t_c0] = np.isnan(
-            donor_frame[r_lo - d_r0:r_hi - d_r0, c_lo - d_c0:c_hi - d_c0])
-    return mask
-
-
-def _pick_donors(mode, n_target, n_donor, rng):
-    if mode == "same_month":
+def pick_donors(n_target, n_donor, same_split, rng):
+    if same_split:
         if n_target < 2:
-            raise ValueError("need at least 2 orbits for same_month masking")
+            raise ValueError("minstens 2 orbits nodig voor same_split")
         d = rng.integers(0, n_target - 1, size=n_target)
-        return d + (d >= np.arange(n_target))      # uniform over all orbits except itself
-    if mode == "other_month":
-        return rng.integers(0, n_donor, size=n_target)
-    raise ValueError(f"unknown mask mode {mode!r}")
+        return d + (d >= np.arange(n_target))  # uniform over alle orbits behalve zichzelf
+    return rng.integers(0, n_donor, size=n_target)
 
 
-def build_dataframe(target_period=TARGET_PERIOD, mask_mode=MASK_MODE,
-                    donor_period=DONOR_PERIOD, seed=SEED, out_dir=OUT_DIR):
-    cube, times, meta = _load(target_period, out_dir)
-    if mask_mode == "same_month":
-        donor_cube, d_meta = cube, meta
-    else:
-        donor_cube, _, d_meta = _load(donor_period, out_dir)
-
-    rng = np.random.default_rng(seed)
-    donors = _pick_donors(mask_mode, cube.shape[0], donor_cube.shape[0], rng)
+def build_dataframe(target, donor, same_split, rng):
+    target_times, donor_times = list(target), list(donor)
+    donors = pick_donors(len(target_times), len(donor_times), same_split, rng)
 
     parts = []
-    for t in range(cube.shape[0]):
-        frame = np.asarray(cube[t])
-        r, c = np.nonzero(~np.isnan(frame))
-        if r.size == 0:
+    for time, d in zip(target_times, donors):
+        orbit = target[time]
+        orbit = orbit[orbit[VALUE_COL].notna()]  # alleen pixels met ground truth
+        if orbit.empty:
             continue
-        vals = frame[r, c]
-        hidden = _donor_mask(donor_cube[donors[t]], d_meta, meta, frame.shape)[r, c]
-        parts.append(pd.DataFrame({
-            "idx_utc": np.full(r.size, times[t]),
-            "idx_col": (c + meta["col0"]).astype(np.int32),
-            "idx_row": (r + meta["row0"]).astype(np.int32),
-            VALUE_COL: vals,
-            f"{VALUE_COL}_masked": np.where(hidden, np.float32(np.nan), vals),
+
+        donor_orbit = donor[donor_times[d]]
+        donor_known = donor_orbit.loc[donor_orbit[VALUE_COL].notna(), "pixel"]
+        # Verberg wat in de donor ontbreekt (geen rij, of NaN)
+        hidden = ~np.isin(orbit["pixel"].to_numpy(), donor_known.to_numpy())
+
+        parts.append(orbit.drop(columns="pixel").assign(**{
+            f"{VALUE_COL}_masked": orbit[VALUE_COL].mask(hidden),
             "is_artificially_missing": hidden,
+            "donor_idx_utc": donor_times[d],
         }))
 
-    df = pd.concat(parts, ignore_index=True)
-    df.attrs["donor_frames"] = donors
-    return df
+    return pd.concat(parts, ignore_index=True)
 
 
 if __name__ == "__main__":
-    df = build_dataframe()
-    print(df.head())
-    print(df.dtypes)
-    print(f"{len(df):,} known cells, {df['is_artificially_missing'].mean():.1%} artificially hidden")
+    if MASK_MODE not in ("same_split", "donor_file"):
+        raise ValueError(f"onbekende MASK_MODE {MASK_MODE!r}")
+    same_split = MASK_MODE == "same_split"
+    donor_orbits = None if same_split else load_orbits(DONOR_FILE)
+
+    for i, split in enumerate(SPLITS):
+        orbits = load_orbits(f"{BASIS}_{split}.parquet")
+        df = build_dataframe(orbits, orbits if same_split else donor_orbits,
+                             same_split, np.random.default_rng([SEED, i]))
+        output = f"{BASIS}_{split}_masked.parquet"
+        df.to_parquet(output, index=False)
+        print(f"{split:5s}: {len(df):,} bekende pixels, "
+              f"{df['is_artificially_missing'].mean():.1%} kunstmatig verborgen -> {output}")
