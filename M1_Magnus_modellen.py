@@ -39,8 +39,10 @@ def add_grid_indices(df):
     return df.assign(idx_row=np.round(row).astype(np.int32),
                      idx_col=np.round(col).astype(np.int32))
 
-df = add_grid_indices(pd.read_parquet("mcd19a2_1km_2026-07_train_masked.parquet"))
-print(f"{len(df):,} known cells, {df['is_artificially_missing'].mean():.1%} artificially hidden")
+#df = add_grid_indices(pd.read_parquet("mcd19a2_1km_2026-07_train_masked.parquet"))
+df = pd.read_csv('MODIS_Juli_Gatklassen.csv')
+print(df.head())
+print(f"{len(df):,} known cells, {df['verborgen_spikkel'].mean():.1%} artificially hidden")
 
 nc  = lambda s, mw=0.005: (lambda g: G.fill_normconv_chunk(g, s, mw))
 idw = lambda g: G.fill_chunk(g, max_gap=200)                    # reaches far into a gap
@@ -59,12 +61,12 @@ table, ests = G.compare(df, {
 }, bins=(1.5, 3, 5, 10))
 print(table)
 
-fn = G.fill_chain(nc(2), nc(4), nc(8), nc(16), idw, nn)
+fn = G.fill_chain(nc(2), nc(4), nc(8), nc(16), nc(32), nn)
 
 cube, domain, (ti, r, c), (t_u, r0, c0) = G.build_cube(df, "optical_depth_055_masked")
 truth  = G.build_cube(df, "optical_depth_055")[0]
 target = np.zeros(cube.shape, dtype=bool)
-target[ti, r, c] = df["is_artificially_missing"].to_numpy(dtype=bool)
+target[ti, r, c] = df["verborgen_spikkel"].to_numpy(dtype=bool)
 filled = G.fill_cube(cube, domain, target, fn=fn, cells=2e6)    # fn = the method or chain you chose
 
 paths = plot_orbits(filled, truth, target, domain, t_u, r0, c0,
