@@ -1,6 +1,7 @@
 # In dit script laden we de MODIS data in, hierbij kan je de datum aanpassen om 
 # meer of minder data te downloaden.
 
+import pandas as pd
 from caeli_data import Repository
 
 
