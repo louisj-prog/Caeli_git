@@ -11,3 +11,5 @@ Repository(api_key="ck_7RvFU6OtqbM1RWka0tvDolE2qIKbGjwa62C38JFAPzf68").download(
 
 dataset = pd.read_parquet("mcd19a2_1km_2026-07.parquet")
 dataset.head()
+
+# FILTREREN OP 0000 AOD_QA
