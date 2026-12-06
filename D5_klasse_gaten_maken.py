@@ -47,7 +47,7 @@ from scipy import ndimage
 from scipy.signal import fftconvolve
 
 # Waar staat de ongefilterde data? Een map met CSV's (bv. één per dag) of één groot CSV-bestand
-ONGEFILTERD = r"C:\Users\tijme\OneDrive\Documenten\mod\ongefilterd_per_dag"
+ONGEFILTERD = r""
 OUTPUT_CSV = "MODIS_Juli_Gatklassen.csv"
 
 TRAIN_TOT = "2026-07-20"    # train: t/m 20 juli
@@ -71,10 +71,10 @@ def raster(lat, lon):
 #      - oorzaak: per gatpixel (gemeten, maar geen Best quality-AOD) de reden volgens de QA-bits
 #      - de Best quality-pixels zelf (= de data waarin we gaten maken)
 # =========================================================
-bestanden = (sorted(glob.glob(os.path.join(ONGEFILTERD, "*.csv"))) if os.path.isdir(ONGEFILTERD)
+bestanden = (sorted(glob.glob(os.path.join(ONGEFILTERD, "*.parquet"))) if os.path.isdir(ONGEFILTERD)
              else [ONGEFILTERD])
 if not bestanden or not os.path.exists(bestanden[0]):
-    raise FileNotFoundError(f"Geen CSV-bestanden gevonden op {ONGEFILTERD}")
+    raise FileNotFoundError(f"Geen Parquet-bestanden gevonden op {ONGEFILTERD}")
 print(f"Inlezen uit {len(bestanden)} bestand(en)...")
 
 gemeten, oorzaak = {}, {}                        # per overvlucht: platte kaart
