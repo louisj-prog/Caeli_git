@@ -47,7 +47,7 @@ from scipy import ndimage
 from scipy.signal import fftconvolve
 
 # Waar staat de ongefilterde data? Een map met CSV's (bv. één per dag) of één groot CSV-bestand
-ONGEFILTERD = r""
+ONGEFILTERD = r"mcd19a2_1km_2026-07.parquet"
 OUTPUT_CSV = "MODIS_Juli_Gatklassen.csv"
 
 TRAIN_TOT = "2026-07-20"    # train: t/m 20 juli
