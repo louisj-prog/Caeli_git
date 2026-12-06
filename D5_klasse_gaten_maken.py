@@ -45,6 +45,7 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from scipy import ndimage
 from scipy.signal import fftconvolve
+import pyarrow.parquet as pq
 
 # Waar staat de ongefilterde data? Een map met CSV's (bv. één per dag) of één groot CSV-bestand
 ONGEFILTERD = r"mcd19a2_1km_2026-07.parquet"
@@ -80,7 +81,8 @@ print(f"Inlezen uit {len(bestanden)} bestand(en)...")
 gemeten, oorzaak = {}, {}                        # per overvlucht: platte kaart
 best_delen = []
 for bestand in bestanden:
-    for dag in pd.read_csv(bestand, chunksize=2_000_000):          # in stukken, past in het geheugen
+    for batch in pq.ParquetFile(bestand).iter_batches(batch_size=2_000_000):  # in stukken, past in het geheugen
+        dag = batch.to_pandas()
         dag = dag.dropna(subset=["aod_qa"])
         dag["idx_utc"] = pd.to_datetime(dag["idx_utc"])
         qa = dag["aod_qa"].astype("int64").values
@@ -164,7 +166,7 @@ MAX_MISLUKT = 200                 # stoppen na zoveel gaten achter elkaar die ne
 MAX_GATEN_PROBEREN = 3000         # per doel hoogstens zoveel gaten uit de bibliotheek proberen
 MASKER = True                     # extra versie 'masker' (heel gatenpatroon van een bijna lege orbit)
 MIN_DATA_MASKER = 0.01            # masker-donor heeft minstens 1% van de data van de volste orbit (anders alles weg)
-PLOT_PER_ORBIT = True             # per doel een figuur: origineel + één kaart per klasse
+PLOT_PER_ORBIT = False            # per doel een figuur: origineel + één kaart per klasse
 rng = np.random.default_rng(SEED)
 
 # data terugzetten naar de staat na het downloaden (voor als een eerdere run hem had aangepast)
@@ -519,30 +521,30 @@ for klasse in VERSIES:
 resultaat = resultaat.drop(columns=["optical_depth_055"])
 
 print("\nOpslaan...")
-resultaat.to_csv(OUTPUT_CSV, index=False)
+resultaat.to_parquet("MODIS_Juli_Gatklassen.parquet", index=False)
 print(f"Opgeslagen: {OUTPUT_CSV} ({len(resultaat):,} rijen)")
 
 # =========================================================
 # 6. OVERZICHT PER KLASSE
 # =========================================================
-ov = pd.DataFrame(overzicht)
-tabel = ov.groupby("klasse").agg(doelen_met_gaten=("pixels", lambda x: int((x > 0).sum())),
-                                 gaten=("gaten", "sum"),
-                                 pixels=("pixels", "sum"),
-                                 deel_data_mediaan=("deel_data", lambda x: x[x > 0].median()),
-                                 deel_data_max=("deel_data", "max"))
-tabel["afstand_mediaan_km"] = [np.nanmedian(kol_k[k]["afstand"]) if kol_k[k]["verborgen"].any() else np.nan
-                               for k in tabel.index]
-tabel["afstand_max_km"] = [np.nanmax(kol_k[k]["afstand"]) if kol_k[k]["verborgen"].any() else np.nan
-                           for k in tabel.index]
-print(f"\n{len(doelen)} doelen, per klasse:")
-print(tabel.reindex(VERSIES).to_string())
-print("(deel_data = deel van de data van een doel dat in die versie verborgen is)")
-gebruik = pd.DataFrame({"klasse": kenmerken["klasse"], "keer": gebruikt})
-print("\nGebruik van de bibliotheek per klasse:")
-print(gebruik.groupby("klasse")["keer"].agg(
-    in_bibliotheek="size", minstens_1x_gebruikt=lambda x: int((x > 0).sum()),
-    nooit_gebruikt=lambda x: int((x == 0).sum()), max_keer="max").reindex(KLASSE_NAMEN).to_string())
-print("\nVerborgen pixels per klasse en set:")
-print(ov.pivot_table(index="klasse", columns="set", values="pixels", aggfunc="sum")
-      .reindex(VERSIES).to_string())
+# ov = pd.DataFrame(overzicht)
+# tabel = ov.groupby("klasse").agg(doelen_met_gaten=("pixels", lambda x: int((x > 0).sum())),
+#                                  gaten=("gaten", "sum"),
+#                                  pixels=("pixels", "sum"),
+#                                  deel_data_mediaan=("deel_data", lambda x: x[x > 0].median()),
+#                                  deel_data_max=("deel_data", "max"))
+# tabel["afstand_mediaan_km"] = [np.nanmedian(kol_k[k]["afstand"]) if kol_k[k]["verborgen"].any() else np.nan
+#                                for k in tabel.index]
+# tabel["afstand_max_km"] = [np.nanmax(kol_k[k]["afstand"]) if kol_k[k]["verborgen"].any() else np.nan
+#                            for k in tabel.index]
+# print(f"\n{len(doelen)} doelen, per klasse:")
+# print(tabel.reindex(VERSIES).to_string())
+# print("(deel_data = deel van de data van een doel dat in die versie verborgen is)")
+# gebruik = pd.DataFrame({"klasse": kenmerken["klasse"], "keer": gebruikt})
+# print("\nGebruik van de bibliotheek per klasse:")
+# print(gebruik.groupby("klasse")["keer"].agg(
+#     in_bibliotheek="size", minstens_1x_gebruikt=lambda x: int((x > 0).sum()),
+#     nooit_gebruikt=lambda x: int((x == 0).sum()), max_keer="max").reindex(KLASSE_NAMEN).to_string())
+# print("\nVerborgen pixels per klasse en set:")
+# print(ov.pivot_table(index="klasse", columns="set", values="pixels", aggfunc="sum")
+#       .reindex(VERSIES).to_string())
