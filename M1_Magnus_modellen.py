@@ -40,6 +40,7 @@ def add_grid_indices(df):
                      idx_col=np.round(col).astype(np.int32))
 
 df = pd.read_parquet('MODIS_Juli_Gatklassen.parquet')
+df = df[df["set"] == "test"].reset_index(drop=True)   # nieuw: zelfde dagen als XGBoost
 df = add_grid_indices(df)
 # pd.set_option('display.max_columns', None)
 # pd.set_option('display.max_rows', None)
@@ -51,15 +52,16 @@ nc  = lambda s, mw=0.005: (lambda g: G.fill_normconv_chunk(g, s, mw))
 nn  = lambda g: G.fill_nearest_chunk(g, max_dist=np.inf)
 
 # Het testen van verschillende modellen
-table, ests = G.compare(df, {
-    "nn": G.fill_chain(nn),
-    "nc2 -> nc4 -> nc8 -> nc16 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nn),
-    "nc2 -> nc4 -> nc8 -> nc16 -> nc32 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nc(32), nn),
-    # "nc2 -> nc4 -> nc8 -> nc16 -> nc32 -> nc64 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nc(32), nc(64), nn),
-}, flag_col='verborgen_masker', truth_col='optical_depth_055_original')
+for col_name in ('0_spikkel', '1_klein', '2_middel', '3_groot', '4_masker'):
+    table, ests = G.compare(df, {
+        "nn": G.fill_chain(nn),
+        # "nc2 -> nc4 -> nc8 -> nc16 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nn),
+        "nc2 -> nc4 -> nc8 -> nc16 -> nc32 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nc(32), nn),
+        # "nc2 -> nc4 -> nc8 -> nc16 -> nc32 -> nc64 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nc(32), nc(64), nn),
+    }, flag_col='verborgen_masker', truth_col='optical_depth_055_original')
 
-# print(table)
-table.to_csv('results_masker.csv')
+    # print(table)
+    table.to_csv(f'{col_name}_results.csv')
 
 
 # Het plotten van de oplossingen van model "fn"
