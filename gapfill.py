@@ -167,23 +167,32 @@ def fill_cube(cube, domain, target=None, fn=fill_chunk, cells=5e6):
 
 
 # ------------------------------------------------------------- 4. validation
-def validate(df, mask_col="optical_depth_055_masked", flag_col="is_artificially_missing",
-            truth_col="optical_depth_055", fn=fill_chunk, cells=5e6):
-    """Fill with only the idx columns + `mask_col`, then score the rows flagged in `flag_col`
-    against `truth_col` (use "optical_depth_055" there if you prefer). Returns the estimates."""
-    flag = df[flag_col].fillna(False).to_numpy(dtype=bool)
-    leaked = int(df.loc[flag, mask_col].notna().sum())
-    if leaked:
-        raise ValueError(f"{leaked} flagged rows still hold a value in {mask_col}: that leaks the truth")
+MASK_COL = "_masked"
+
+
+def _masked_frame(df, flag, truth_col):
+    """Light copy of df (time + index columns) with `truth_col` blanked out where `flag` is True."""
     if df.duplicated([T_COL, "idx_row", "idx_col"]).any():
         raise ValueError("duplicate (time, row, col) cells: aggregate them first")
+    work = df[[T_COL, "idx_row", "idx_col"]].copy()
+    work[MASK_COL] = df[truth_col].where(~flag)
+    return work
 
-    cube, domain, (ti, r, c), _ = build_cube(df, mask_col)
+
+def validate(df, flag_col="is_artificially_missing", truth_col="optical_depth_055",
+             fn=fill_chunk, cells=5e6):
+    """Mask `truth_col` at the rows flagged in `flag_col`, fill them, and score the estimates
+    against `truth_col`. Returns the estimates."""
+    flag = df[flag_col].fillna(False).to_numpy(dtype=bool)
+    work = _masked_frame(df, flag, truth_col)
+    mask_col = MASK_COL
+
+    cube, domain, (ti, r, c), _ = build_cube(work, mask_col)
     target = np.zeros(cube.shape, dtype=bool)
     target[ti, r, c] = flag                      # fill only the artificially missing pixels
     est = fill_cube(cube, domain, target, fn=fn, cells=cells)[ti, r, c].astype(np.float64)
     truth = df[truth_col].to_numpy(dtype=np.float64)
-    base = df.groupby(T_COL)[mask_col].transform("mean").to_numpy()   # baseline: per-timestamp mean
+    base = work.groupby(T_COL)[mask_col].transform("mean").to_numpy()   # baseline: per-timestamp mean
 
     test = flag & ~np.isnan(truth)               # flagged rows that have a true value to compare with
     got = test & ~np.isnan(est)                  # ... and received an estimate (neighbour within MAX_GAP)
@@ -196,43 +205,22 @@ def validate(df, mask_col="optical_depth_055_masked", flag_col="is_artificially_
     return pd.Series(est, index=df.index, name="filled")
 
 
-def _depth_rows(cube, ti, r, c):
-    """For every row of the dataframe: distance (pixels, Euclidean) from its pixel to the nearest
-    valid (non-NaN) pixel of the same timestamp. 0 for valid pixels, inf if the slice has none."""
-    depth = np.full(len(ti), np.inf)
-    order = np.argsort(ti, kind="stable")
-    edges = np.searchsorted(ti[order], np.arange(cube.shape[0] + 1))
-    for t in range(cube.shape[0]):
-        rows = order[edges[t]:edges[t + 1]]
-        empty = np.isnan(cube[t])
-        if rows.size and not empty.all():
-            depth[rows] = distance_transform_edt(empty)[r[rows], c[rows]]
-    return depth
-
-
-def compare(df, methods, mask_col="optical_depth_055_masked", flag_col="is_artificially_missing",
-            truth_col="optical_depth_055", bins=(1.5, 3, 5), cells=2e6):
+def compare(df, methods, flag_col="is_artificially_missing", truth_col="optical_depth_055", cells=2e6):
     """Run several fill methods on the same masked data and score them on the flagged rows.
 
+    The masked input is built here: `truth_col` with the rows flagged in `flag_col` set to NaN.
     methods  {"name": fn} or {"name": (fn, cells)}; fn takes a (time, row, col) chunk, like fill_chunk.
     Scores are given twice: on each method's own filled pixels ("own"), and on the pixels that ALL
-    methods filled ("common"), where MSE and R2 rank the methods consistently. The common-pixel MSE is
-    also split by depth = distance in pixels from the pixel to the nearest valid pixel, so you can see
-    whether a method loses near the gap border (small depth) or deep inside the gap (large depth).
+    methods filled ("common"), where RMSE and R2 rank the methods consistently.
     Returns (table, estimates)."""
     flag = df[flag_col].fillna(False).to_numpy(dtype=bool)
-    leaked = int(df.loc[flag, mask_col].notna().sum())
-    if leaked:
-        raise ValueError(f"{leaked} flagged rows still hold a value in {mask_col}: that leaks the truth")
-    if df.duplicated([T_COL, "idx_row", "idx_col"]).any():
-        raise ValueError("duplicate (time, row, col) cells: aggregate them first")
+    work = _masked_frame(df, flag, truth_col)
 
-    cube, domain, (ti, r, c), _ = build_cube(df, mask_col)
+    cube, domain, (ti, r, c), _ = build_cube(work, MASK_COL)
     target = np.zeros(cube.shape, dtype=bool)
     target[ti, r, c] = flag
     truth = df[truth_col].to_numpy(dtype=np.float64)
     test = flag & ~np.isnan(truth)
-    depth = _depth_rows(cube, ti, r, c)
 
     ests = {}
     for name, m in methods.items():
@@ -241,11 +229,6 @@ def compare(df, methods, mask_col="optical_depth_055_masked", flag_col="is_artif
     common = test.copy()
     for name in methods:
         common &= ~np.isnan(ests[name])
-    ests["baseline: timestamp mean"] = df.groupby(T_COL)[mask_col].transform("mean").to_numpy(np.float64)
-
-    edges = (-np.inf, *bins, np.inf)
-    labels = [f"<={bins[0]:g}"] + [f"{a:g}-{b:g}" for a, b in zip(bins[:-1], bins[1:])] + [f">{bins[-1]:g}"]
-    dmask = [(depth > lo) & (depth <= hi) for lo, hi in zip(edges[:-1], edges[1:])]
     sst = ((truth[common] - truth[common].mean()) ** 2).sum() if common.any() else np.nan
 
     rows = {}
@@ -254,29 +237,26 @@ def compare(df, methods, mask_col="optical_depth_055_masked", flag_col="is_artif
         err = e - truth
         rows[name] = {
             "filled %": 100 * got.sum() / test.sum(),
-            "MSE (own)": (err[got] ** 2).mean(),
-            "MSE (common)": (err[common] ** 2).mean(),
+            "RMSE (own)": np.sqrt((err[got] ** 2).mean()),
+            "RMSE (common)": np.sqrt((err[common] ** 2).mean()),
             "MAE (common)": np.abs(err[common]).mean(),
             "bias (common)": err[common].mean(),
             "R2 (common)": 1 - (err[common] ** 2).sum() / sst,
-            **{f"MSE d{lab}": (err[common & dm] ** 2).mean() if (common & dm).any() else np.nan
-               for lab, dm in zip(labels, dmask)},
         }
     table = pd.DataFrame(rows).T
     print(f"scored {test.sum():,} flagged pixels | filled by ALL methods ('common'): {common.sum():,} "
           f"({common.sum() / test.sum():.1%})")
-    print("common pixels per depth bin:", ", ".join(f"{lab}: {int((common & dm).sum()):,}"
-                                                  for lab, dm in zip(labels, dmask)))
     print(table.to_string(float_format=lambda x: f"{x:.4g}"))
     return table, pd.DataFrame(ests, index=df.index).astype(np.float32)
 
 
-def diagnose(df, mask_col="optical_depth_055_masked", flag_col="is_artificially_missing"):
+def diagnose(df, flag_col="is_artificially_missing", truth_col="optical_depth_055"):
     """Count which kinds of empty pixels fill_cube(cube, domain) fills when no target is given."""
     flag = df[flag_col].fillna(False).to_numpy(dtype=bool)
-    cube, domain, (ti, r, c), _ = build_cube(df, mask_col)
+    work = _masked_frame(df, flag, truth_col)
+    cube, domain, (ti, r, c), _ = build_cube(work, MASK_COL)
     filled = fill_cube(cube, domain)                           # no target: fills every empty pixel
-    val = df[mask_col].to_numpy(dtype=np.float64)
+    val = work[MASK_COL].to_numpy(dtype=np.float64)
     est = filled[ti, r, c].astype(np.float64)
     row_nan = np.isnan(val)
     got = ~np.isnan(est)

@@ -156,17 +156,19 @@ def plot_error_map(filled, truth, target, domain, r0, c0, block=10, stat="mae", 
     (flagged) pixels went into each block, so you can see which blocks to trust.
 
     block      block size in pixels (1 = per pixel)
-    stat       "mae", "mse" or "bias" (mean of filled - original)
+    stat       "mae", "rmse" or "bias" (mean of filled - original)
     min_count  blocks with fewer scored pixels are left grey
     q          colour limit = this percentile of the block values
     """
     err = _error(filled, truth, target)
     ok = np.isfinite(err)
-    f = {"mae": np.abs, "mse": np.square, "bias": lambda x: x}[stat]
+    f = {"mae": np.abs, "rmse": np.square, "bias": lambda x: x}[stat]   # rmse: mean of squares, then sqrt
     tot = np.where(ok, f(err), 0.0).sum(axis=0, dtype=np.float64)
     cnt = ok.sum(axis=0)
     tot_b, cnt_b = _block_sum(tot, block), _block_sum(cnt, block)
     val = np.divide(tot_b, cnt_b, out=np.full(tot_b.shape, np.nan), where=cnt_b >= max(min_count, 1))
+    if stat == "rmse":
+        val = np.sqrt(val)
     foot = np.where(_block_sum(domain.astype(int), block) > 0, 1.0, np.nan)
 
     n_r, n_c = tot_b.shape
@@ -212,9 +214,9 @@ def plot_scatter(filleds, truth, target, gridsize=80, lim_q=(0.1, 99.9), figsize
         ax.plot([lo, hi], [lo, hi], color="white", lw=2.5)
         ax.plot([lo, hi], [lo, hi], color="red", lw=1, ls="--")
         slope, icpt = np.polyfit(t, e, 1)
-        mse = np.mean((e - t) ** 2)
+        rmse = np.sqrt(np.mean((e - t) ** 2))
         r2 = 1 - np.sum((e - t) ** 2) / np.sum((t - t.mean()) ** 2)
-        ax.text(0.04, 0.96, f"n {len(t):,}\nMSE {mse:.3g}\nbias {np.mean(e - t):.3g}\nR2 {r2:.3f}\nslope {slope:.3f}",
+        ax.text(0.04, 0.96, f"n {len(t):,}\nRMSE {rmse:.3g}\nbias {np.mean(e - t):.3g}\nR2 {r2:.3f}\nslope {slope:.3f}",
                 transform=ax.transAxes, va="top", ha="left", fontsize=9,
                 bbox=dict(boxstyle="round", fc="white", alpha=0.85, ec="none"))
         ax.set_title(name)
@@ -228,7 +230,7 @@ def plot_scatter(filleds, truth, target, gridsize=80, lim_q=(0.1, 99.9), figsize
 # ---------------------------------------------------------------- error vs depth
 def plot_error_vs_depth(filleds, truth, target, cube, max_depth=30, width=1.0, min_count=20,
                         logy=True, figsize=(18, 5.5), depth=None):
-    """MSE and MAE against depth (distance in pixels to the nearest valid input pixel), one line per
+    """RMSE and MAE against depth (distance in pixels to the nearest valid input pixel), one line per
     method, plus the number of pixels per depth bin. Scored on the pixels that ALL methods filled.
     The last bin collects everything deeper than max_depth - width.
 
@@ -248,12 +250,12 @@ def plot_error_vs_depth(filleds, truth, target, cube, max_depth=30, width=1.0, m
     fig, (a1, a2, a3) = plt.subplots(1, 3, figsize=figsize, constrained_layout=True)
     for name, f in filleds.items():
         err = f[m].astype(np.float64) - t
-        for ax, vals in ((a1, err ** 2), (a2, np.abs(err))):
+        for ax, vals, post in ((a1, err ** 2, np.sqrt), (a2, np.abs(err), lambda v: v)):
             s = np.bincount(idx, weights=vals, minlength=nb)
             y = np.divide(s, cnt, out=np.full(nb, np.nan), where=cnt >= min_count)
-            ax.plot(x, y, marker="o", ms=3, label=name)
+            ax.plot(x, post(y), marker="o", ms=3, label=name)       # RMSE: sqrt of the mean square
     a3.bar(x, cnt, width=width * 0.9, color="#4c72b0")
-    for ax, title, yl in ((a1, "MSE vs depth", "MSE"), (a2, "MAE vs depth", "MAE"),
+    for ax, title, yl in ((a1, "RMSE vs depth", "RMSE"), (a2, "MAE vs depth", "MAE"),
                           (a3, "Scored pixels per depth bin", "count")):
         ax.set_title(title)
         ax.set_xlabel("depth (pixels to nearest valid input pixel)")
