@@ -40,7 +40,7 @@ def add_grid_indices(df):
                      idx_col=np.round(col).astype(np.int32))
 
 df = pd.read_parquet('MODIS_Juli_Gatklassen.parquet')
-df = df[df["set"] == "val"].reset_index(drop=True)   # nieuw: zelfde dagen als XGBoost
+df = df[df["set"] == "test"].reset_index(drop=True)   # nieuw: zelfde dagen als XGBoost
 df = add_grid_indices(df)
 # pd.set_option('display.max_columns', None)
 # pd.set_option('display.max_rows', None)
@@ -53,7 +53,7 @@ nn  = lambda g: G.fill_nearest_chunk(g, max_dist=np.inf)
 
 # Het testen van verschillende modellen
 
-for i,col_name in enumerate(('spikkel', 'klein', 'middel', 'groot', 'masker')):
+for i, col_name in enumerate(('spikkel', 'klein', 'middel', 'groot', 'masker')):
     table, ests = G.compare(df, {
         "nn": G.fill_chain(nn),
         # "nc2 -> nc4 -> nc8 -> nc16 -> nearest": G.fill_chain(nc(2), nc(4), nc(8), nc(16), nn),
