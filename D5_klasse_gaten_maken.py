@@ -6,7 +6,8 @@
 #    spikkel <= 2 < klein <= 5 < middel <= 15 < groot <= 40 < wolkveld (km).
 # 3. Plak per doel-orbit en per klasse gaten uit andere orbits op plekken met data.
 # 4. Masker: leg het gatenpatroon van een bijna lege orbit over het doel.
-# Output: per pixel met data de echte AOD + per klasse verborgen_k (True = verborgen) en afstand_k.
+# Output: per pixel met data de echte AOD + per klasse verborgen_k (True = verborgen), afstand_k en
+#         gat_k (nummer van het geplakte gat, -1 = niet verborgen).
 # Model per klasse k: input = optical_depth_055_original met NaN waar verborgen_k True is.
 # =========================================================
 import numpy as np
@@ -185,6 +186,7 @@ def plaats(doel, klasse):
     max_px = min(BUDGET[klasse] * gemeten[doel].sum(), MAX_BUDGET * n_data[doel])
     weg = np.zeros((N_RIJ, N_KOL), bool)
     bezet = np.zeros((N_RIJ, N_KOL), bool)                         # geplakte gaten + 2 km eromheen
+    gat_nr = np.full((N_RIJ, N_KOL), -1, dtype=np.int32)           # welk gat waar geplakt is
     kandidaten = [g for g in rng.permutation(per_klasse[klasse])
                   if bibliotheek[g]["bron"] != doel and gebruikt[g] < MAX_GEBRUIK]
     kandidaten.sort(key=lambda g: gebruikt[g])                     # minst gebruikte eerst
@@ -229,13 +231,14 @@ def plaats(doel, klasse):
             continue
         op = hd[r2, k2]
         weg[r2[op], k2[op]] = True
+        gat_nr[r2[op], k2[op]] = g
         stuk = np.zeros((N_RIJ, N_KOL), bool)
         stuk[r2, k2] = True
         bezet |= ndimage.binary_dilation(stuk, rondom, iterations=AFSTAND_KM)
         gebruikt[g] += 1
         geplaatst += 1
         mislukt = 0
-    return weg
+    return weg, gat_nr
 
 
 doelen = sorted(o for o in orbits if n_data[o] >= MIN_DATA * max(n_data.values()))
@@ -244,6 +247,7 @@ donors = [donors[i] for i in rng.permutation(len(donors))]
 VERSIES = KLASSEN + (["masker"] if donors else [])
 verborgen = {k: np.zeros(len(data), bool) for k in VERSIES}
 afstand = {k: np.full(len(data), np.nan, dtype=np.float32) for k in VERSIES}
+gat_id = {k: np.full(len(data), -1, dtype=np.int32) for k in KLASSEN}   # nummer van het geplakte gat
 
 print(f"\n{len(doelen)} doel-orbits, gaten plakken...")
 for nr, doel in enumerate([doelen[i] for i in rng.permutation(len(doelen))]):
@@ -251,8 +255,13 @@ for nr, doel in enumerate([doelen[i] for i in rng.permutation(len(doelen))]):
     i = orbit_rijen[doel][binnen[orbit_rijen[doel]]]
     regel = []
     for k in VERSIES:
-        weg = plaats(doel, k) if k != "masker" else hd & ~heeft_data[donors[nr % len(donors)]].reshape(N_RIJ, N_KOL)
+        if k == "masker":
+            weg = hd & ~heeft_data[donors[nr % len(donors)]].reshape(N_RIJ, N_KOL)
+        else:
+            weg, gat_nr = plaats(doel, k)
         j = i[weg.ravel()[cellen[i]]]
+        if k != "masker":
+            gat_id[k][j] = gat_nr.ravel()[cellen[j]]
         verborgen[k][j] = True
         afstand[k][j] = ndimage.distance_transform_edt(~(hd & ~weg)).ravel()[cellen[j]]
         regel.append(f"{k} {len(j) / n_data[doel]:.0%}")
@@ -265,5 +274,7 @@ data["set"] = "test"
 for k in VERSIES:
     data[f"verborgen_{k}"] = verborgen[k]
     data[f"afstand_{k}"] = afstand[k]
+    if k != "masker":
+        data[f"gat_{k}"] = gat_id[k]                # -1 = niet verborgen
 data.to_parquet(UITVOER, index=False)
 print(f"\nOpgeslagen: {UITVOER} ({len(data):,} rijen, {len(orbits)} orbits, {len(doelen)} doel-orbits)")
