@@ -1,13 +1,15 @@
 # =========================================================
-# CAELI - Testdataset met klassen van realistische gaten (alleen de testset)
+# CAELI - Testdataset met klassen van realistische gaten
 #
-# 1. Lees de ongefilterde testset (uit D2_TrainValTest_split.py).
-# 2. Verzamel alle echte gaten (gemeten, maar geen Best quality) en deel ze in op diepte d_max:
+# 1. Verzamel alle echte gaten (gemeten, maar geen Best quality) uit train, val EN test
+#    en deel ze in op diepte d_max:
 #    spikkel <= 2 < klein <= 5 < middel <= 15 < groot <= 40 < wolkveld (km).
-# 3. Plak per doel-orbit en per klasse gaten uit andere orbits op plekken met data.
-# 4. Masker: leg het gatenpatroon van een bijna lege orbit over het doel.
-# Output: per pixel met data de echte AOD + per klasse verborgen_k (True = verborgen), afstand_k en
-#         gat_k (nummer van het geplakte gat, -1 = niet verborgen).
+#    Van train/val wordt alleen de VORM van de gaten gebruikt, geen AOD-waarden.
+# 2. Budget per klasse = 90e percentiel van het echte aandeel over alle orbits (train+val+test).
+# 3. Plak per doel-orbit (alleen testset) en per klasse gaten uit andere orbits op plekken met data.
+# 4. Masker: leg het gatenpatroon van een bijna lege testorbit over het doel.
+# Output: per pixel met data (alleen testset) de echte AOD + per klasse verborgen_k (True = verborgen),
+#         afstand_k en gat_k (nummer van het geplakte gat, -1 = niet verborgen).
 # Model per klasse k: input = optical_depth_055_original met NaN waar verborgen_k True is.
 # =========================================================
 import numpy as np
@@ -16,8 +18,10 @@ import pyarrow.parquet as pq
 from scipy import ndimage
 from scipy.signal import fftconvolve
 
-INVOER = "mcd19a2_1km_2026-6_2026-11.parquet"
-UITVOER = "MODIS_Juli_Test_Gatklassen.parquet"
+BASIS = "mcd19a2_1km_2026-6_2026-11"
+TEST = f"{BASIS}_test.parquet"
+BIBLIOTHEEK_UIT = [f"{BASIS}_train.parquet", f"{BASIS}_val.parquet"]   # alleen voor de vorm van gaten
+UITVOER = "MODIS_Jun_Nov_Test_Gatklassen.parquet"
 SEED = 42
 
 # Instellingen (zie bijlage)
@@ -39,6 +43,7 @@ MIN_DATA_MASKER = 0.01    # masker-donor heeft >= 1% van de data van de volste o
 
 N_RIJ, N_KOL = 600, 772   # 1 km-raster voor 50-55°N, 0-10°E
 rng = np.random.default_rng(SEED)
+KOLOMMEN = ["idx_utc", "idx_lat", "idx_lon", "aod_qa", "optical_depth_055"]
 
 
 def raster(lat, lon):
@@ -49,46 +54,39 @@ def raster(lat, lon):
 
 
 # ---------------------------------------------------------- 1. inlezen
-gemeten, gat_kaart, delen = {}, {}, []
-for batch in pq.ParquetFile(INVOER).iter_batches(batch_size=2_000_000):
-    d = batch.to_pandas()
-    if "idx_utc" not in d.columns:
-        d = d.reset_index()
-    d = d.dropna(subset=["aod_qa"])
-    d["idx_utc"] = pd.to_datetime(d["idx_utc"])
-    qa = d["aod_qa"].astype("int64").to_numpy()
-    cel, binnen = raster(d["idx_lat"].to_numpy(), d["idx_lon"].to_numpy())
-    is_gemeten = binnen & ((qa & 0b111) != 0)                       # binnen de swath
-    is_best = (((qa >> 8) & 0b1111) == 0) & d["optical_depth_055"].notna().to_numpy()
-    for o, r in d.groupby("idx_utc").indices.items():
-        o = pd.Timestamp(o)
-        gemeten.setdefault(o, np.zeros(N_RIJ * N_KOL, bool))
-        gat_kaart.setdefault(o, np.zeros(N_RIJ * N_KOL, bool))
-        gemeten[o][cel[r][is_gemeten[r]]] = True
-        gat_kaart[o][cel[r][is_gemeten[r] & ~is_best[r]]] = True
-    delen.append(d[is_best])
-
-data = pd.concat(delen, ignore_index=True).sort_values(["idx_utc", "idx_lat", "idx_lon"]).reset_index(drop=True)
-del delen
-cellen, binnen = raster(data["idx_lat"].to_numpy(), data["idx_lon"].to_numpy())
-orbit_rijen = data.groupby("idx_utc").indices
-orbits = sorted(orbit_rijen)
-heeft_data = {}
-for o in orbits:
-    i = orbit_rijen[o][binnen[orbit_rijen[o]]]
-    heeft_data[o] = np.zeros(N_RIJ * N_KOL, bool)
-    heeft_data[o][cellen[i]] = True
-n_data = {o: heeft_data[o].sum() for o in orbits}
-print(f"{len(data):,} pixels met data in {len(orbits)} orbits")
+def lees(bestand, bewaar_data):
+    """Per orbit: kaart met gemeten pixels, gatpixels en Best-pixels. Bij de testset ook de data zelf."""
+    gemeten, gat_kaart, best, delen = {}, {}, {}, []
+    for batch in pq.ParquetFile(bestand).iter_batches(batch_size=2_000_000,
+                                                      columns=None if bewaar_data else KOLOMMEN):
+        d = batch.to_pandas()
+        if "idx_utc" not in d.columns:
+            d = d.reset_index()
+        d = d.dropna(subset=["aod_qa"])
+        d["idx_utc"] = pd.to_datetime(d["idx_utc"])
+        qa = d["aod_qa"].astype("int64").to_numpy()
+        cel, binnen = raster(d["idx_lat"].to_numpy(), d["idx_lon"].to_numpy())
+        is_gemeten = binnen & ((qa & 0b111) != 0)                       # binnen de swath
+        is_best = (((qa >> 8) & 0b1111) == 0) & d["optical_depth_055"].notna().to_numpy()
+        for o, r in d.groupby("idx_utc").indices.items():
+            o = pd.Timestamp(o)
+            for kaart in (gemeten, gat_kaart, best):
+                kaart.setdefault(o, np.zeros(N_RIJ * N_KOL, bool))
+            gemeten[o][cel[r][is_gemeten[r]]] = True
+            gat_kaart[o][cel[r][is_gemeten[r] & ~is_best[r]]] = True
+            best[o][cel[r][binnen[r] & is_best[r]]] = True
+        if bewaar_data:
+            delen.append(d[is_best])
+    return gemeten, gat_kaart, best, delen
 
 
 # ---------------------------------------------------------- 2. bibliotheek van echte gaten
-def gaten_van(o):
-    g = gat_kaart[o].reshape(N_RIJ, N_KOL)
+def gaten_van(o, gat_vlak, gemeten_vlak, data_vlak):
+    g = gat_vlak.reshape(N_RIJ, N_KOL)
     lab, n = ndimage.label(g, structure=np.ones((3, 3)))
-    rand = ndimage.binary_dilation(np.pad(~gemeten[o].reshape(N_RIJ, N_KOL), 1, constant_values=True))[1:-1, 1:-1] & g
-    dat = heeft_data.get(o, np.zeros(N_RIJ * N_KOL, bool)).reshape(N_RIJ, N_KOL)
-    gem = gemeten[o].reshape(N_RIJ, N_KOL)
+    rand = ndimage.binary_dilation(np.pad(~gemeten_vlak.reshape(N_RIJ, N_KOL), 1, constant_values=True))[1:-1, 1:-1] & g
+    dat = data_vlak.reshape(N_RIJ, N_KOL)
+    gem = gemeten_vlak.reshape(N_RIJ, N_KOL)
     gaten = []
 
     def voeg_toe(rij, kol):
@@ -141,9 +139,37 @@ def gaten_van(o):
     return gaten
 
 
-bibliotheek = [g for o in sorted(gat_kaart) for g in gaten_van(o)]
+# Train en val: alleen gaten (vorm) en aantal gemeten pixels per orbit bewaren, de kaarten weer weggooien
+bibliotheek, n_gemeten = [], {}
+for bestand in BIBLIOTHEEK_UIT:
+    gm, gk, bs, _ = lees(bestand, bewaar_data=False)
+    for o in sorted(gk):
+        bibliotheek += gaten_van(o, gk[o], gm[o], bs[o])
+        n_gemeten[o] = gm[o].sum()
+    print(f"{bestand}: {len(gk)} orbits, bibliotheek nu {len(bibliotheek):,} gaten")
+    del gm, gk, bs
+
+# Test: alles bewaren, hier wordt op geplakt
+gemeten, gat_kaart, _, delen = lees(TEST, bewaar_data=True)
+data = pd.concat(delen, ignore_index=True).sort_values(["idx_utc", "idx_lat", "idx_lon"]).reset_index(drop=True)
+del delen
+cellen, binnen = raster(data["idx_lat"].to_numpy(), data["idx_lon"].to_numpy())
+orbit_rijen = data.groupby("idx_utc").indices
+orbits = sorted(orbit_rijen)
+heeft_data = {}
+for o in orbits:
+    i = orbit_rijen[o][binnen[orbit_rijen[o]]]
+    heeft_data[o] = np.zeros(N_RIJ * N_KOL, bool)
+    heeft_data[o][cellen[i]] = True
+n_data = {o: heeft_data[o].sum() for o in orbits}
+for o in sorted(gat_kaart):
+    bibliotheek += gaten_van(o, gat_kaart[o], gemeten[o], heeft_data.get(o, np.zeros(N_RIJ * N_KOL, bool)))
+    n_gemeten[o] = gemeten[o].sum()
+print(f"Testset: {len(data):,} pixels met data in {len(orbits)} orbits")
+print(f"Bibliotheek uit {len(n_gemeten)} orbits (train + val + test)\n")
 
 # Dubbele gaten weg: zelfde wolk in een eerdere orbit van dezelfde dag (overlap >= 50%)
+bibliotheek.sort(key=lambda g: g["bron"])
 houden, dag = [], None
 for g in bibliotheek:
     if g["bron"].normalize() != dag:
@@ -167,14 +193,15 @@ print(kenmerken.groupby("klasse").agg(aantal=("A", "size"), A_km2=("A", "median"
                                        dmax_km=("dmax", "median")).reindex(KLASSEN).to_string())
 
 # Budget per klasse: 90e percentiel van (gatpixels van de klasse / gemeten pixels) over alle orbits
-n_gemeten = pd.Series({o: gemeten[o].sum() for o in gemeten})
+n_gemeten = pd.Series(n_gemeten)
 n_gemeten = n_gemeten[n_gemeten > 0]
 aandeel = (kenmerken.groupby(["bron", "klasse"])["A"].sum().unstack(fill_value=0)
            .reindex(index=n_gemeten.index, columns=KLASSEN, fill_value=0).div(n_gemeten, axis=0))
 BUDGET = {k: min(np.percentile(aandeel[k], BUDGET_PERCENTIEL), MAX_BUDGET) for k in KLASSEN}
+print("\nBudget per klasse:", {k: f"{v:.1%}" for k, v in BUDGET.items()})
 
 
-# ---------------------------------------------------------- 3. gaten plakken
+# ---------------------------------------------------------- 3. gaten plakken (alleen op testorbits)
 per_klasse = {k: np.flatnonzero(kenmerken["klasse"].to_numpy() == k) for k in KLASSEN}
 gebruikt = np.zeros(len(bibliotheek), int)
 rondom = ndimage.generate_binary_structure(2, 2)
