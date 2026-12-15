@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 from scipy import ndimage
 from scipy.signal import fftconvolve
 
-INVOER = "mcd19a2_1km_2026-07_test.parquet"
+INVOER = "mcd19a2_1km_2026-6_2026-11.parquet"
 UITVOER = "MODIS_Juli_Test_Gatklassen.parquet"
 SEED = 42
 
